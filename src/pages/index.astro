@@ -1,0 +1,503 @@
+---
+import { desc, eq } from 'drizzle-orm';
+import Layout from '../layouts/Layout.astro';
+import { db } from '../db';
+import { actionUpdates, feedbackSessions } from '../db/schema';
+import { ensureSeedData } from '../db/seed';
+import { getActiveSession } from '../lib/auth';
+import { ACTION_STATUS_META } from '../lib/constants';
+
+await ensureSeedData();
+const session = await getActiveSession(Astro.cookies);
+const nextUrl = Astro.url.searchParams.get('next') ?? '';
+
+const activeClassSessions = await db
+  .select()
+  .from(feedbackSessions)
+  .where(eq(feedbackSessions.isActive, true))
+  .orderBy(desc(feedbackSessions.createdAt));
+
+const recentActions = await db
+  .select({
+    id: actionUpdates.id,
+    title: actionUpdates.title,
+    status: actionUpdates.status,
+    facultyNote: actionUpdates.facultyNote,
+    updatedAt: actionUpdates.updatedAt,
+    courseCode: feedbackSessions.courseCode,
+    topic: feedbackSessions.topic,
+  })
+  .from(actionUpdates)
+  .innerJoin(feedbackSessions, eq(actionUpdates.feedbackSessionId, feedbackSessions.id))
+  .orderBy(desc(actionUpdates.updatedAt))
+  .limit(4);
+---
+
+<Layout title="Student Hub — ClassVoice" session={session}>
+  {session?.role !== 'student' ? (
+    <div class="grid gap-8 lg:grid-cols-12 lg:items-start">
+      <section class="lg:col-span-7 space-y-5">
+        <div class="inline-flex items-center gap-2 rounded-full border border-indigo-200 bg-indigo-50 px-3 py-1 text-xs font-semibold text-indigo-700">
+          <span>Ideation Prototype • ERP-Verified Anonymity</span>
+        </div>
+        <h1 class="text-3xl font-extrabold tracking-tight text-slate-900 sm:text-4xl">
+          Share honest classroom feedback without fear of judgment.
+        </h1>
+        <p class="text-base leading-relaxed text-slate-600">
+          Log in once with your college <strong>ERP ID</strong> to verify enrollment. You’ll automatically receive a
+          <strong>permanent, non-customizable anonymous username</strong>—that alias is all faculty ever see.
+        </p>
+
+        <div class="grid gap-3 sm:grid-cols-3">
+          <div class="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs">
+            <p class="text-xs font-semibold uppercase tracking-wide text-indigo-600">1. ERP Verified</p>
+            <p class="mt-1 text-sm text-slate-600">
+              Your college ERP ID confirms you belong to the class—never stored with feedback.
+            </p>
+          </div>
+          <div class="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs">
+            <p class="text-xs font-semibold uppercase tracking-wide text-emerald-600">2. Locked Alias</p>
+            <p class="mt-1 text-sm text-slate-600">
+              Auto-generated alias (e.g. <em>QuietFalcon-482</em>) cannot be edited or traced.
+            </p>
+          </div>
+          <div class="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs">
+            <p class="text-xs font-semibold uppercase tracking-wide text-amber-600">3. Real Action</p>
+            <p class="mt-1 text-sm text-slate-600">
+              Track faculty updates on the <em>Action Tracker</em> so your voice drives change.
+            </p>
+          </div>
+        </div>
+      </section>
+
+      <section class="lg:col-span-5">
+        <div
+          class="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm"
+          x-data={`{
+            step: 'erp',
+            erpId: '',
+            pin: '',
+            isFirstTime: true,
+            loading: false,
+            error: '',
+            assignedAlias: '',
+            nextUrl: ${JSON.stringify(nextUrl)},
+            async checkErp() {
+              this.error = '';
+              if (!this.erpId.trim()) {
+                this.error = 'Please enter your college ERP ID.';
+                return;
+              }
+              this.loading = true;
+              try {
+                const res = await fetch('/api/auth/check-erp', {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({ erpId: this.erpId })
+                });
+                const data = await res.json();
+                if (!res.ok) {
+                  this.error = data.error || 'Could not verify ERP ID.';
+                } else {
+                  this.erpId = data.erpId;
+                  this.isFirstTime = data.isFirstTime;
+                  this.step = 'pin';
+                }
+              } catch {
+                this.error = 'Network error. Please try again.';
+              } finally {
+                this.loading = false;
+              }
+            },
+            async submitLogin() {
+              this.error = '';
+              this.loading = true;
+              try {
+                const res = await fetch('/api/auth/student-login', {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({ erpId: this.erpId, pin: this.pin })
+                });
+                const data = await res.json();
+                if (!res.ok) {
+                  this.error = data.error || 'Login failed.';
+                } else if (data.isFirstTime) {
+                  this.assignedAlias = data.anonymousUsername;
+                  this.step = 'revealed';
+                } else {
+                  window.location.href = this.nextUrl || '/';
+                }
+              } catch {
+                this.error = 'Network error. Please try again.';
+              } finally {
+                this.loading = false;
+              }
+            },
+            fillDemo(id, pinVal = '') {
+              this.erpId = id;
+              this.pin = pinVal;
+              this.step = 'erp';
+              this.error = '';
+              this.checkErp();
+            }
+          }`}
+        >
+          <h2 class="text-lg font-bold text-slate-900">Student Sign In</h2>
+          <p class="mt-1 text-xs text-slate-500">
+            1st-time users receive a permanent anonymous username automatically.
+          </p>
+
+          <div x-show="error" x-cloak class="mt-4 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-medium text-rose-700" x-text="error"></div>
+
+          <form x-show="step === 'erp'" @submit.prevent="checkErp" class="mt-5 space-y-4">
+            <div>
+              <label for="erp-id" class="block text-xs font-semibold uppercase tracking-wide text-slate-700">
+                College ERP ID
+              </label>
+              <input
+                id="erp-id"
+                type="text"
+                x-model="erpId"
+                placeholder="e.g. ERP2026001"
+                class="mt-1.5 w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm uppercase tracking-wider text-slate-900 focus:border-indigo-500 focus:ring-2 focus:ring-indigo-200 focus:outline-none"
+                required
+              />
+            </div>
+            <button
+              type="submit"
+              :disabled="loading"
+              class="w-full rounded-xl bg-indigo-600 px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-indigo-700 disabled:opacity-60"
+            >
+              <span x-text="loading ? 'Checking...' : 'Continue with ERP ID'"></span>
+            </button>
+          </form>
+
+          <form x-show="step === 'pin'" x-cloak @submit.prevent="submitLogin" class="mt-5 space-y-4">
+            <div class="flex items-center justify-between rounded-xl bg-slate-100 px-3 py-2 text-xs">
+              <span>ERP ID: <strong x-text="erpId"></strong></span>
+              <button type="button" @click="step = 'erp'; pin = ''; error = ''" class="font-medium text-indigo-600 hover:underline">
+                Change
+              </button>
+            </div>
+
+            <div
+              class="rounded-xl border px-3 py-2.5 text-xs"
+              :class="isFirstTime ? 'border-emerald-200 bg-emerald-50 text-emerald-800' : 'border-indigo-200 bg-indigo-50 text-indigo-800'"
+            >
+              <span x-show="isFirstTime">
+                <strong>First-time login detected!</strong> Create a quick passcode (4+ chars). We’ll generate your locked anonymous username next.
+              </span>
+              <span x-show="!isFirstTime" x-cloak>
+                <strong>Welcome back!</strong> Enter your passcode to continue under your assigned anonymous alias.
+              </span>
+            </div>
+
+            <div>
+              <label for="student-pin" class="block text-xs font-semibold uppercase tracking-wide text-slate-700">
+                <span x-text="isFirstTime ? 'Create Passcode (4+ characters)' : 'Enter Passcode'"></span>
+              </label>
+              <input
+                id="student-pin"
+                type="password"
+                x-model="pin"
+                minlength="4"
+                placeholder="••••"
+                class="mt-1.5 w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm text-slate-900 focus:border-indigo-500 focus:ring-2 focus:ring-indigo-200 focus:outline-none"
+                required
+              />
+            </div>
+
+            <button
+              type="submit"
+              :disabled="loading"
+              class="w-full rounded-xl bg-indigo-600 px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-indigo-700 disabled:opacity-60"
+            >
+              <span x-text="loading ? 'Signing in...' : (isFirstTime ? 'Claim Anonymous Username' : 'Sign In')"></span>
+            </button>
+          </form>
+
+          <div x-show="step === 'revealed'" x-cloak class="mt-5 space-y-4 text-center">
+            <div class="rounded-2xl border border-emerald-200 bg-emerald-50 p-5">
+              <p class="text-xs font-semibold uppercase tracking-wide text-emerald-700">Your Locked Anonymous Username</p>
+              <p class="mt-2 text-2xl font-extrabold text-emerald-900" x-text="assignedAlias"></p>
+              <p class="mt-2 text-xs text-emerald-800">
+                This username cannot be customized. All your classroom feedback will show only this alias—never your ERP ID.
+              </p>
+            </div>
+            <a
+              :href="nextUrl || '/'"
+              class="block w-full rounded-xl bg-indigo-600 px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-indigo-700"
+            >
+              Enter Student Hub
+            </a>
+          </div>
+
+          <div class="mt-6 border-t border-slate-200 pt-4">
+            <p class="text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+              Ideation Demo Quick-Fill
+            </p>
+            <div class="mt-2 flex flex-wrap gap-2">
+              <button
+                type="button"
+                @click="fillDemo('ERP2026001')"
+                class="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-100"
+              >
+                ERP2026001 (1st-time)
+              </button>
+              <button
+                type="button"
+                @click="fillDemo('ERP2026002')"
+                class="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-100"
+              >
+                ERP2026002 (1st-time)
+              </button>
+              <button
+                type="button"
+                @click="fillDemo('ERP2026003', '1234')"
+                class="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-100"
+              >
+                ERP2026003 (PIN: 1234)
+              </button>
+            </div>
+          </div>
+        </div>
+      </section>
+    </div>
+  ) : (
+    <div
+      class="space-y-8"
+      x-data="{
+        showTour: !localStorage.getItem('scfp_tour_seen'),
+        tourStep: 1,
+        joinInput: '',
+        offlineQueue: [],
+        syncMsg: '',
+        init() {
+          this.loadQueue();
+          window.addEventListener('online', () => this.syncOfflineQueue());
+          if (navigator.onLine) this.syncOfflineQueue();
+        },
+        loadQueue() {
+          try {
+            this.offlineQueue = JSON.parse(localStorage.getItem('scfp_offline_queue') || '[]');
+          } catch {
+            this.offlineQueue = [];
+          }
+        },
+        async syncOfflineQueue() {
+          this.loadQueue();
+          if (this.offlineQueue.length === 0) return;
+          const remaining = [];
+          let sentCount = 0;
+          for (const item of this.offlineQueue) {
+            try {
+              const res = await fetch('/api/feedback', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(item)
+              });
+              if (res.ok) sentCount++;
+              else remaining.push(item);
+            } catch {
+              remaining.push(item);
+            }
+          }
+          localStorage.setItem('scfp_offline_queue', JSON.stringify(remaining));
+          this.offlineQueue = remaining;
+          if (sentCount > 0) {
+            this.syncMsg = `Synced ${sentCount} offline feedback submission(s) to the server.`;
+          }
+        },
+        finishTour() {
+          localStorage.setItem('scfp_tour_seen', '1');
+          this.showTour = false;
+        },
+        goToCode() {
+          const code = this.joinInput.trim().toUpperCase();
+          if (code) window.location.href = `/s/${encodeURIComponent(code)}`;
+        }
+      }"
+    >
+      <!-- Orientation Modal (Green Hat mitigation) -->
+      <div
+        x-show="showTour"
+        x-cloak
+        class="fixed inset-0 z-40 flex items-center justify-center bg-slate-900/50 p-4"
+      >
+        <div class="w-full max-w-md rounded-2xl bg-white p-6 shadow-xl">
+          <div class="flex items-center justify-between">
+            <span class="text-xs font-semibold uppercase tracking-wide text-indigo-600" x-text="'Quick Orientation (' + tourStep + '/3)'"></span>
+            <button type="button" @click="finishTour" class="text-xs text-slate-400 hover:text-slate-600">Skip</button>
+          </div>
+
+          <div x-show="tourStep === 1" class="mt-4 space-y-2">
+            <h3 class="text-lg font-bold text-slate-900">Your ERP ID stays private</h3>
+            <p class="text-sm text-slate-600">
+              You’re signed in under your locked alias <strong class="text-emerald-700">{session.anonymousUsername}</strong>. Faculty never see your ERP ID or real name.
+            </p>
+          </div>
+
+          <div x-show="tourStep === 2" class="mt-4 space-y-2">
+            <h3 class="text-lg font-bold text-slate-900">30-second micro-feedback</h3>
+            <p class="text-sm text-slate-600">
+              Just tap 3 quick ratings and select optional tags—no long mandatory essays. If campus Wi-Fi drops, your feedback saves offline automatically.
+            </p>
+          </div>
+
+          <div x-show="tourStep === 3" class="mt-4 space-y-2">
+            <h3 class="text-lg font-bold text-slate-900">See actions taken</h3>
+            <p class="text-sm text-slate-600">
+              Check the <strong>Action Tracker</strong> anytime to see how faculty respond to classroom issues raised by students.
+            </p>
+          </div>
+
+          <div class="mt-6 flex items-center justify-between">
+            <button
+              type="button"
+              x-show="tourStep > 1"
+              @click="tourStep--"
+              class="rounded-lg px-3 py-1.5 text-sm font-medium text-slate-600 hover:bg-slate-100"
+            >
+              Back
+            </button>
+            <div class="ml-auto flex gap-2">
+              <button
+                type="button"
+                x-show="tourStep < 3"
+                @click="tourStep++"
+                class="rounded-xl bg-indigo-600 px-4 py-2 text-sm font-semibold text-white hover:bg-indigo-700"
+              >
+                Next
+              </button>
+              <button
+                type="button"
+                x-show="tourStep === 3"
+                @click="finishTour"
+                class="rounded-xl bg-emerald-600 px-4 py-2 text-sm font-semibold text-white hover:bg-emerald-700"
+              >
+                Got it!
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Identity + Join Bar -->
+      <section class="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs sm:p-6">
+        <div class="flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
+          <div>
+            <div class="inline-flex items-center gap-2 rounded-full bg-emerald-50 px-3 py-1 text-xs font-semibold text-emerald-700 border border-emerald-200">
+              <span>Locked Alias: {session.anonymousUsername}</span>
+            </div>
+            <h1 class="mt-2 text-2xl font-bold text-slate-900">Active Classroom Sessions</h1>
+            <p class="text-sm text-slate-600">
+              Pick a live lecture below or enter the session code projected by your faculty.
+            </p>
+          </div>
+          <div class="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              @click="tourStep = 1; showTour = true"
+              class="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-100"
+            >
+              How Anonymity Works
+            </button>
+          </div>
+        </div>
+
+        <form @submit.prevent="goToCode" class="mt-5 flex flex-col gap-2 sm:flex-row">
+          <input
+            type="text"
+            x-model="joinInput"
+            placeholder="Enter session code (e.g. CS301A)"
+            class="flex-1 rounded-xl border border-slate-300 px-4 py-2.5 text-sm uppercase tracking-wider focus:border-indigo-500 focus:ring-2 focus:ring-indigo-200 focus:outline-none"
+          />
+          <button
+            type="submit"
+            class="rounded-xl bg-indigo-600 px-5 py-2.5 text-sm font-semibold text-white transition hover:bg-indigo-700"
+          >
+            Join Session
+          </button>
+        </form>
+      </section>
+
+      <!-- Offline Queue Banner -->
+      <div x-show="offlineQueue.length > 0" x-cloak class="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900">
+        <span>
+          <strong x-text="offlineQueue.length"></strong> feedback submission(s) saved offline due to weak campus network.
+        </span>
+        <button
+          type="button"
+          @click="syncOfflineQueue"
+          class="rounded-lg bg-amber-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-amber-700"
+        >
+          Sync Now
+        </button>
+      </div>
+
+      <div x-show="syncMsg" x-cloak class="rounded-2xl border border-emerald-200 bg-emerald-50 p-4 text-sm font-medium text-emerald-800" x-text="syncMsg"></div>
+
+      <!-- Live Sessions List -->
+      <section class="grid gap-4 sm:grid-cols-2">
+        {activeClassSessions.map((cls) => (
+          <a
+            href={`/s/${cls.joinCode}`}
+            class="group flex flex-col justify-between rounded-2xl border border-slate-200 bg-white p-5 shadow-xs transition hover:border-indigo-300 hover:shadow-md"
+          >
+            <div>
+              <div class="flex items-center justify-between">
+                <span class="rounded-lg bg-indigo-50 px-2.5 py-1 text-xs font-bold text-indigo-700">
+                  {cls.courseCode}
+                </span>
+                <span class="font-mono text-xs font-semibold text-slate-500">
+                  Code: {cls.joinCode}
+                </span>
+              </div>
+              <h2 class="mt-3 text-lg font-bold text-slate-900 group-hover:text-indigo-700">
+                {cls.courseTitle}
+              </h2>
+              <p class="mt-1 text-sm text-slate-600">{cls.topic}</p>
+            </div>
+            <div class="mt-4 flex items-center justify-between border-t border-slate-100 pt-3 text-xs text-slate-500">
+              <span>{cls.facultyName}</span>
+              <span class="font-semibold text-indigo-600 group-hover:translate-x-0.5 transition">
+                Give 30s Feedback →
+              </span>
+            </div>
+          </a>
+        ))}
+      </section>
+
+      <!-- Recent Action Updates Preview -->
+      <section class="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs sm:p-6">
+        <div class="flex items-center justify-between">
+          <div>
+            <h2 class="text-lg font-bold text-slate-900">Recent Faculty Actions (“You Said, We Did”)</h2>
+            <p class="text-xs text-slate-500">Proof that classroom feedback leads to visible changes.</p>
+          </div>
+          <a href="/actions" class="text-xs font-semibold text-indigo-600 hover:underline">
+            View all →
+          </a>
+        </div>
+        <div class="mt-4 grid gap-3 sm:grid-cols-2">
+          {recentActions.map((act) => {
+            const meta = ACTION_STATUS_META[act.status];
+            return (
+              <div class="rounded-xl border border-slate-200 bg-slate-50/70 p-4">
+                <div class="flex items-center justify-between gap-2">
+                  <span class="text-xs font-bold text-slate-600">{act.courseCode}</span>
+                  <span class={`rounded-full border px-2 py-0.5 text-[11px] font-semibold ${meta.classes}`}>
+                    {meta.label}
+                  </span>
+                </div>
+                <p class="mt-2 text-sm font-semibold text-slate-900">{act.title}</p>
+                <p class="mt-1 text-xs text-slate-600">{act.facultyNote}</p>
+              </div>
+            );
+          })}
+        </div>
+      </section>
+    </div>
+  )}
+</Layout>
+

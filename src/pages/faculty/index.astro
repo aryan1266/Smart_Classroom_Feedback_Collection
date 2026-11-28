@@ -1,0 +1,488 @@
+---
+import { desc, eq } from 'drizzle-orm';
+import QRCode from 'qrcode';
+import Layout from '../../layouts/Layout.astro';
+import { db } from '../../db';
+import { actionUpdates, feedbackEntries, feedbackSessions } from '../../db/schema';
+import { ensureSeedData } from '../../db/seed';
+import { getActiveSession } from '../../lib/auth';
+import { ACTION_STATUS_META } from '../../lib/constants';
+
+await ensureSeedData();
+const session = await getActiveSession(Astro.cookies);
+
+if (!session || session.role !== 'faculty') {
+  return Astro.redirect('/faculty/login');
+}
+
+const allSessions = await db
+  .select()
+  .from(feedbackSessions)
+  .orderBy(desc(feedbackSessions.createdAt));
+
+const requestedId = Number(Astro.url.searchParams.get('sessionId'));
+const selectedSession =
+  allSessions.find((s) => s.id === requestedId) ?? allSessions[0] ?? null;
+
+const entries = selectedSession
+  ? await db
+      .select({
+        id: feedbackEntries.id,
+        anonymousUsername: feedbackEntries.anonymousUsername,
+        clarityRating: feedbackEntries.clarityRating,
+        paceRating: feedbackEntries.paceRating,
+        engagementRating: feedbackEntries.engagementRating,
+        tags: feedbackEntries.tags,
+        comment: feedbackEntries.comment,
+        createdAt: feedbackEntries.createdAt,
+      })
+      .from(feedbackEntries)
+      .where(eq(feedbackEntries.feedbackSessionId, selectedSession.id))
+      .orderBy(desc(feedbackEntries.createdAt))
+  : [];
+
+const actions = selectedSession
+  ? await db
+      .select()
+      .from(actionUpdates)
+      .where(eq(actionUpdates.feedbackSessionId, selectedSession.id))
+      .orderBy(desc(actionUpdates.updatedAt))
+  : [];
+
+const totalResponses = entries.length;
+const avg = (vals: number[]) =>
+  vals.length === 0 ? '—' : (vals.reduce((a, b) => a + b, 0) / vals.length).toFixed(1);
+
+const avgClarity = avg(entries.map((e) => e.clarityRating));
+const avgPace = avg(entries.map((e) => e.paceRating));
+const avgEngagement = avg(entries.map((e) => e.engagementRating));
+
+const tagCounts = new Map<string, number>();
+for (const e of entries) {
+  try {
+    const parsed = JSON.parse(e.tags) as string[];
+    for (const tag of parsed) {
+      tagCounts.set(tag, (tagCounts.get(tag) ?? 0) + 1);
+    }
+  } catch {
+    // ignore malformed tag json
+  }
+}
+const topTags = Array.from(tagCounts.entries()).sort((a, b) => b[1] - a[1]);
+
+const origin = Astro.url.origin;
+const joinUrl = selectedSession ? `${origin}/s/${selectedSession.joinCode}` : '';
+const qrDataUrl = joinUrl ? await QRCode.toDataURL(joinUrl, { width: 240, margin: 1 }) : '';
+---
+
+<Layout title="Faculty Dashboard — ClassVoice" session={session}>
+  <div
+    class="space-y-6"
+    x-data={`{
+      showCreateModal: false,
+      showQrModal: false,
+      courseCode: '',
+      courseTitle: '',
+      topic: '',
+      actionTitle: '',
+      actionStatus: 'received',
+      actionNote: '',
+      busy: false,
+      err: '',
+      async createSession() {
+        this.err = '';
+        this.busy = true;
+        try {
+          const res = await fetch('/api/faculty/sessions', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              courseCode: this.courseCode,
+              courseTitle: this.courseTitle,
+              topic: this.topic
+            })
+          });
+          const data = await res.json();
+          if (!res.ok) this.err = data.error || 'Could not create session.';
+          else window.location.href = '/faculty?sessionId=' + data.session.id;
+        } finally {
+          this.busy = false;
+        }
+      },
+      async toggleSession(id, nextState) {
+        await fetch('/api/faculty/sessions', {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ id, isActive: nextState })
+        });
+        window.location.reload();
+      },
+      async postAction(sessionId) {
+        this.err = '';
+        this.busy = true;
+        try {
+          const res = await fetch('/api/faculty/actions', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              feedbackSessionId: sessionId,
+              title: this.actionTitle,
+              status: this.actionStatus,
+              facultyNote: this.actionNote
+            })
+          });
+          const data = await res.json();
+          if (!res.ok) this.err = data.error || 'Could not post action.';
+          else window.location.reload();
+        } finally {
+          this.busy = false;
+        }
+      },
+      async updateActionStatus(id, status) {
+        await fetch('/api/faculty/actions', {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ id, status })
+        });
+        window.location.reload();
+      }
+    }`}
+  >
+    <!-- Header Bar -->
+    <section class="flex flex-col justify-between gap-4 rounded-2xl border border-slate-200 bg-white p-6 shadow-xs sm:flex-row sm:items-center">
+      <div>
+        <span class="rounded-full bg-indigo-50 px-2.5 py-1 text-xs font-semibold text-indigo-700">
+          Faculty Insights Console
+        </span>
+        <h1 class="mt-2 text-2xl font-bold text-slate-900">Classroom Feedback Dashboard</h1>
+        <p class="text-sm text-slate-600">
+          All responses display only non-customizable student aliases. ERP IDs remain hidden.
+        </p>
+      </div>
+      <div class="flex flex-wrap gap-2">
+        <button
+          type="button"
+          @click="showCreateModal = true"
+          class="rounded-xl bg-indigo-600 px-4 py-2.5 text-sm font-semibold text-white shadow-xs hover:bg-indigo-700"
+        >
+          + New Session
+        </button>
+        {selectedSession && (
+          <a
+            href={`/api/faculty/export?sessionId=${selectedSession.id}`}
+            class="rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-sm font-semibold text-slate-700 hover:bg-slate-50"
+          >
+            Export CSV
+          </a>
+        )}
+      </div>
+    </section>
+
+    <!-- Session Switcher -->
+    <section class="flex flex-wrap items-center gap-2">
+      {allSessions.map((s) => (
+        <a
+          href={`/faculty?sessionId=${s.id}`}
+          class:list={[
+            'rounded-xl border px-3.5 py-2 text-xs font-semibold transition',
+            selectedSession?.id === s.id
+              ? 'border-indigo-600 bg-indigo-600 text-white'
+              : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50',
+          ]}
+        >
+          {s.courseCode} • {s.joinCode} ({s.isActive ? 'Open' : 'Closed'})
+        </a>
+      ))}
+    </section>
+
+    {selectedSession && (
+      <>
+        <!-- Selected Session Summary + QR Controls -->
+        <section class="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs">
+          <div class="flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
+            <div>
+              <div class="flex items-center gap-2">
+                <span class="rounded-lg bg-indigo-50 px-2.5 py-1 text-xs font-bold text-indigo-700">
+                  {selectedSession.courseCode}
+                </span>
+                <span class="font-mono text-xs font-bold text-slate-700">
+                  Join Code: {selectedSession.joinCode}
+                </span>
+                <span
+                  class:list={[
+                    'rounded-full px-2 py-0.5 text-[11px] font-semibold',
+                    selectedSession.isActive
+                      ? 'bg-emerald-100 text-emerald-800'
+                      : 'bg-slate-200 text-slate-700',
+                  ]}
+                >
+                  {selectedSession.isActive ? 'Accepting Feedback' : 'Closed'}
+                </span>
+              </div>
+              <h2 class="mt-2 text-lg font-bold text-slate-900">
+                {selectedSession.courseTitle} — {selectedSession.topic}
+              </h2>
+            </div>
+
+            <div class="flex flex-wrap gap-2">
+              <button
+                type="button"
+                @click="showQrModal = true"
+                class="rounded-xl border border-indigo-200 bg-indigo-50 px-3.5 py-2 text-xs font-semibold text-indigo-700 hover:bg-indigo-100"
+              >
+                Show QR &amp; Code
+              </button>
+              <button
+                type="button"
+                @click={`toggleSession(${selectedSession.id}, ${!selectedSession.isActive})`}
+                class="rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+              >
+                {selectedSession.isActive ? 'Close Session' : 'Reopen Session'}
+              </button>
+            </div>
+          </div>
+
+          <!-- KPI Cards -->
+          <div class="mt-5 grid gap-3 sm:grid-cols-4">
+            <div class="rounded-xl border border-slate-100 bg-slate-50 p-4">
+              <p class="text-xs font-medium text-slate-500">Total Responses</p>
+              <p class="mt-1 text-2xl font-extrabold text-slate-900">{totalResponses}</p>
+            </div>
+            <div class="rounded-xl border border-slate-100 bg-slate-50 p-4">
+              <p class="text-xs font-medium text-slate-500">Avg. Clarity</p>
+              <p class="mt-1 text-2xl font-extrabold text-indigo-700">{avgClarity} <span class="text-xs font-normal text-slate-400">/ 5</span></p>
+            </div>
+            <div class="rounded-xl border border-slate-100 bg-slate-50 p-4">
+              <p class="text-xs font-medium text-slate-500">Avg. Pace</p>
+              <p class="mt-1 text-2xl font-extrabold text-indigo-700">{avgPace} <span class="text-xs font-normal text-slate-400">/ 5</span></p>
+            </div>
+            <div class="rounded-xl border border-slate-100 bg-slate-50 p-4">
+              <p class="text-xs font-medium text-slate-500">Avg. Engagement</p>
+              <p class="mt-1 text-2xl font-extrabold text-indigo-700">{avgEngagement} <span class="text-xs font-normal text-slate-400">/ 5</span></p>
+            </div>
+          </div>
+
+          <!-- Top Tags -->
+          {topTags.length > 0 && (
+            <div class="mt-5 border-t border-slate-100 pt-4">
+              <p class="text-xs font-semibold uppercase tracking-wide text-slate-500">Common Themes (Tags)</p>
+              <div class="mt-2 flex flex-wrap gap-2">
+                {topTags.map(([tag, count]) => (
+                  <span class="rounded-full border border-slate-200 bg-white px-3 py-1 text-xs font-semibold text-slate-700">
+                    {tag} <span class="ml-1 text-indigo-600">({count})</span>
+                  </span>
+                ))}
+              </div>
+            </div>
+          )}
+        </section>
+
+        <!-- Main Two-Column Grid: Feedback Feed & Action Publisher -->
+        <div class="grid gap-6 lg:grid-cols-12">
+          <section class="space-y-3 lg:col-span-7">
+            <h3 class="text-base font-bold text-slate-900">Anonymous Student Feedback</h3>
+            {entries.length === 0 ? (
+              <div class="rounded-2xl border border-dashed border-slate-300 bg-white p-8 text-center text-sm text-slate-500">
+                No feedback submitted yet. Share the QR code or join code <strong>{selectedSession.joinCode}</strong> with your class!
+              </div>
+            ) : (
+              entries.map((entry) => {
+                const parsedTags = (() => {
+                  try {
+                    return JSON.parse(entry.tags) as string[];
+                  } catch {
+                    return [];
+                  }
+                })();
+                return (
+                  <article class="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs">
+                    <div class="flex flex-wrap items-center justify-between gap-2">
+                      <span class="inline-flex items-center gap-1.5 rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 text-xs font-semibold text-emerald-800">
+                        {entry.anonymousUsername}
+                      </span>
+                      <span class="text-[11px] text-slate-400">
+                        {new Date(entry.createdAt).toLocaleString()}
+                      </span>
+                    </div>
+
+                    <div class="mt-2 flex flex-wrap gap-3 text-xs text-slate-600">
+                      <span>Clarity: <strong>{entry.clarityRating}/5</strong></span>
+                      <span>Pace: <strong>{entry.paceRating}/5</strong></span>
+                      <span>Engagement: <strong>{entry.engagementRating}/5</strong></span>
+                    </div>
+
+                    {parsedTags.length > 0 && (
+                      <div class="mt-2 flex flex-wrap gap-1.5">
+                        {parsedTags.map((t) => (
+                          <span class="rounded-md bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-700">
+                            {t}
+                          </span>
+                        ))}
+                      </div>
+                    )}
+
+                    {entry.comment && (
+                      <p class="mt-2.5 text-sm leading-relaxed text-slate-800">“{entry.comment}”</p>
+                    )}
+                  </article>
+                );
+              })
+            )}
+          </section>
+
+          <section class="space-y-4 lg:col-span-5">
+            <div class="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs">
+              <h3 class="text-base font-bold text-slate-900">Post Action Update</h3>
+              <p class="mt-0.5 text-xs text-slate-500">
+                Let students know what changes you are making—appears on the Action Tracker.
+              </p>
+
+              <div x-show="err" x-cloak class="mt-3 rounded-lg bg-rose-50 px-3 py-2 text-xs text-rose-700" x-text="err"></div>
+
+              <form @submit.prevent={`postAction(${selectedSession.id})`} class="mt-4 space-y-3">
+                <input
+                  type="text"
+                  x-model="actionTitle"
+                  placeholder="Action title (e.g. Add worked example)"
+                  class="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm focus:border-indigo-500 focus:outline-none"
+                  required
+                />
+                <select
+                  x-model="actionStatus"
+                  class="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm focus:border-indigo-500 focus:outline-none"
+                >
+                  <option value="received">Received</option>
+                  <option value="in_progress">In Progress</option>
+                  <option value="resolved">Resolved</option>
+                </select>
+                <textarea
+                  x-model="actionNote"
+                  rows="3"
+                  placeholder="Brief note to students..."
+                  class="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm focus:border-indigo-500 focus:outline-none"
+                  required
+                ></textarea>
+                <button
+                  type="submit"
+                  :disabled="busy"
+                  class="w-full rounded-xl bg-emerald-600 px-4 py-2 text-sm font-semibold text-white hover:bg-emerald-700 disabled:opacity-60"
+                >
+                  Publish Action Update
+                </button>
+              </form>
+            </div>
+
+            {actions.length > 0 && (
+              <div class="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs space-y-3">
+                <h4 class="text-sm font-bold text-slate-900">Published Actions for This Session</h4>
+                {actions.map((a) => {
+                  const meta = ACTION_STATUS_META[a.status];
+                  return (
+                    <div class="rounded-xl border border-slate-100 bg-slate-50 p-3 text-xs">
+                      <div class="flex items-center justify-between gap-2">
+                        <strong class="text-slate-900">{a.title}</strong>
+                        <span class={`rounded-full border px-2 py-0.5 text-[10px] font-semibold ${meta.classes}`}>
+                          {meta.label}
+                        </span>
+                      </div>
+                      <p class="mt-1 text-slate-600">{a.facultyNote}</p>
+                      <div class="mt-2 flex gap-1.5">
+                        {a.status !== 'in_progress' && (
+                          <button
+                            type="button"
+                            @click={`updateActionStatus(${a.id}, 'in_progress')`}
+                            class="rounded bg-blue-100 px-2 py-0.5 text-[11px] font-semibold text-blue-800 hover:bg-blue-200"
+                          >
+                            Mark In Progress
+                          </button>
+                        )}
+                        {a.status !== 'resolved' && (
+                          <button
+                            type="button"
+                            @click={`updateActionStatus(${a.id}, 'resolved')`}
+                            class="rounded bg-emerald-100 px-2 py-0.5 text-[11px] font-semibold text-emerald-800 hover:bg-emerald-200"
+                          >
+                            Mark Resolved
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </section>
+        </div>
+      </>
+    )}
+
+    <!-- Create Session Modal -->
+    <div
+      x-show="showCreateModal"
+      x-cloak
+      class="fixed inset-0 z-40 flex items-center justify-center bg-slate-900/50 p-4"
+    >
+      <div class="w-full max-w-md rounded-2xl bg-white p-6 shadow-xl">
+        <div class="flex items-center justify-between">
+          <h3 class="text-lg font-bold text-slate-900">Create Feedback Session</h3>
+          <button type="button" @click="showCreateModal = false" class="text-sm text-slate-400 hover:text-slate-600">✕</button>
+        </div>
+        <form @submit.prevent="createSession" class="mt-4 space-y-3">
+          <input
+            type="text"
+            x-model="courseCode"
+            placeholder="Course Code (e.g. CS402)"
+            class="w-full rounded-xl border border-slate-300 px-3.5 py-2 text-sm uppercase focus:border-indigo-500 focus:outline-none"
+            required
+          />
+          <input
+            type="text"
+            x-model="courseTitle"
+            placeholder="Course Title (e.g. Computer Networks)"
+            class="w-full rounded-xl border border-slate-300 px-3.5 py-2 text-sm focus:border-indigo-500 focus:outline-none"
+            required
+          />
+          <input
+            type="text"
+            x-model="topic"
+            placeholder="Today's Topic (e.g. TCP Congestion Control)"
+            class="w-full rounded-xl border border-slate-300 px-3.5 py-2 text-sm focus:border-indigo-500 focus:outline-none"
+            required
+          />
+          <button
+            type="submit"
+            :disabled="busy"
+            class="w-full rounded-xl bg-indigo-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-indigo-700"
+          >
+            Create &amp; Generate Join Code
+          </button>
+        </form>
+      </div>
+    </div>
+
+    <!-- QR Code Projection Modal -->
+    {selectedSession && (
+      <div
+        x-show="showQrModal"
+        x-cloak
+        class="fixed inset-0 z-40 flex items-center justify-center bg-slate-900/60 p-4"
+      >
+        <div class="w-full max-w-sm rounded-2xl bg-white p-6 text-center shadow-xl">
+          <div class="flex items-center justify-between">
+            <span class="text-xs font-bold uppercase tracking-wide text-indigo-600">{selectedSession.courseCode}</span>
+            <button type="button" @click="showQrModal = false" class="text-sm text-slate-400 hover:text-slate-600">✕</button>
+          </div>
+          <h3 class="mt-2 text-lg font-bold text-slate-900">Scan to Give Anonymous Feedback</h3>
+          <p class="mt-1 text-xs text-slate-500">{selectedSession.topic}</p>
+          <img src={qrDataUrl} alt="Feedback session QR code" class="mx-auto my-4 h-52 w-52 rounded-xl border border-slate-200 p-2" />
+          <div class="rounded-xl bg-slate-100 px-4 py-2.5">
+            <p class="text-[11px] uppercase tracking-wide text-slate-500">Join Code</p>
+            <p class="font-mono text-2xl font-extrabold tracking-widest text-indigo-700">{selectedSession.joinCode}</p>
+          </div>
+          <p class="mt-3 break-all text-[11px] text-slate-400">{joinUrl}</p>
+        </div>
+      </div>
+    )}
+  </div>
+</Layout>
+

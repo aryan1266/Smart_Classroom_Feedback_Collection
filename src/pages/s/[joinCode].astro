@@ -1,0 +1,259 @@
+---
+import { eq } from 'drizzle-orm';
+import Layout from '../../layouts/Layout.astro';
+import { db } from '../../db';
+import { feedbackSessions } from '../../db/schema';
+import { ensureSeedData } from '../../db/seed';
+import { getActiveSession } from '../../lib/auth';
+import { FEEDBACK_TAGS, RATING_LABELS } from '../../lib/constants';
+
+await ensureSeedData();
+const session = await getActiveSession(Astro.cookies);
+const joinCode = (Astro.params.joinCode ?? '').trim().toUpperCase();
+
+if (!session || session.role !== 'student') {
+  return Astro.redirect(`/?next=${encodeURIComponent(`/s/${joinCode}`)}`);
+}
+
+const rows = await db
+  .select()
+  .from(feedbackSessions)
+  .where(eq(feedbackSessions.joinCode, joinCode))
+  .limit(1);
+
+const classSession = rows[0];
+---
+
+<Layout title={classSession ? `${classSession.courseCode} Feedback — ClassVoice` : 'Session Not Found'} session={session}>
+  {!classSession ? (
+    <div class="mx-auto max-w-lg rounded-2xl border border-slate-200 bg-white p-8 text-center shadow-xs">
+      <h1 class="text-xl font-bold text-slate-900">Session code "{joinCode}" not found</h1>
+      <p class="mt-2 text-sm text-slate-600">Double-check the code shared by your faculty member.</p>
+      <a href="/" class="mt-5 inline-block rounded-xl bg-indigo-600 px-4 py-2 text-sm font-semibold text-white hover:bg-indigo-700">
+        Back to Student Hub
+      </a>
+    </div>
+  ) : !classSession.isActive ? (
+    <div class="mx-auto max-w-lg rounded-2xl border border-amber-200 bg-amber-50 p-8 text-center">
+      <h1 class="text-xl font-bold text-amber-900">This feedback session is closed</h1>
+      <p class="mt-2 text-sm text-amber-800">{classSession.courseCode}: {classSession.topic}</p>
+      <a href="/" class="mt-5 inline-block rounded-xl bg-amber-700 px-4 py-2 text-sm font-semibold text-white hover:bg-amber-800">
+        Back to Student Hub
+      </a>
+    </div>
+  ) : (
+    <div
+      class="mx-auto max-w-2xl"
+      x-data={`{
+        joinCode: ${JSON.stringify(classSession.joinCode)},
+        clarityRating: 4,
+        paceRating: 3,
+        engagementRating: 4,
+        selectedTags: [],
+        comment: '',
+        submitting: false,
+        submitted: false,
+        savedOffline: false,
+        error: '',
+        ratingLabels: ${JSON.stringify(RATING_LABELS)},
+        toggleTag(tag) {
+          if (this.selectedTags.includes(tag)) {
+            this.selectedTags = this.selectedTags.filter(t => t !== tag);
+          } else {
+            this.selectedTags.push(tag);
+          }
+        },
+        async submitFeedback() {
+          this.error = '';
+          this.submitting = true;
+          const payload = {
+            joinCode: this.joinCode,
+            clarityRating: this.clarityRating,
+            paceRating: this.paceRating,
+            engagementRating: this.engagementRating,
+            tags: this.selectedTags,
+            comment: this.comment
+          };
+          try {
+            const res = await fetch('/api/feedback', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify(payload)
+            });
+            const data = await res.json();
+            if (!res.ok) {
+              this.error = data.error || 'Could not submit feedback.';
+            } else {
+              this.submitted = true;
+            }
+          } catch {
+            // Black Hat mitigation: queue locally if campus network drops
+            const queue = JSON.parse(localStorage.getItem('scfp_offline_queue') || '[]');
+            queue.push(payload);
+            localStorage.setItem('scfp_offline_queue', JSON.stringify(queue));
+            this.savedOffline = true;
+            this.submitted = true;
+          } finally {
+            this.submitting = false;
+          }
+        }
+      }`}
+    >
+      <div class="mb-4 flex items-center justify-between text-xs text-slate-500">
+        <a href="/" class="font-semibold text-indigo-600 hover:underline">← Back to Active Sessions</a>
+        <span class="rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-1 font-semibold text-emerald-700">
+          Posting as {session.anonymousUsername}
+        </span>
+      </div>
+
+      <div class="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
+        <div class="border-b border-slate-100 pb-4">
+          <div class="flex flex-wrap items-center gap-2">
+            <span class="rounded-lg bg-indigo-50 px-2.5 py-1 text-xs font-bold text-indigo-700">
+              {classSession.courseCode}
+            </span>
+            <span class="text-xs font-medium text-slate-500">{classSession.facultyName}</span>
+          </div>
+          <h1 class="mt-2 text-xl font-bold text-slate-900">{classSession.courseTitle}</h1>
+          <p class="text-sm text-slate-600">Topic: {classSession.topic}</p>
+        </div>
+
+        <div x-show="!submitted">
+          <form @submit.prevent="submitFeedback" class="mt-5 space-y-6">
+            <div x-show="error" x-cloak class="rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-medium text-rose-700" x-text="error"></div>
+
+            <!-- 1. Quick Tap Ratings -->
+            <div class="space-y-4">
+              <div>
+                <div class="flex items-center justify-between">
+                  <label class="text-sm font-semibold text-slate-800">1. Teaching Clarity</label>
+                  <span class="text-xs font-medium text-indigo-600" x-text="clarityRating + '/5 — ' + ratingLabels[clarityRating]"></span>
+                </div>
+                <div class="mt-2 grid grid-cols-5 gap-2">
+                  {[1, 2, 3, 4, 5].map((n) => (
+                    <button
+                      type="button"
+                      @click={`clarityRating = ${n}`}
+                      class="rounded-xl border py-2.5 text-sm font-bold transition"
+                      x-bind:class={`clarityRating === ${n} ? 'border-indigo-600 bg-indigo-600 text-white shadow-xs' : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100'`}
+                    >
+                      {n}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div>
+                <div class="flex items-center justify-between">
+                  <label class="text-sm font-semibold text-slate-800">2. Lecture Pace</label>
+                  <span class="text-xs font-medium text-indigo-600" x-text="paceRating + '/5 — ' + ratingLabels[paceRating]"></span>
+                </div>
+                <div class="mt-2 grid grid-cols-5 gap-2">
+                  {[1, 2, 3, 4, 5].map((n) => (
+                    <button
+                      type="button"
+                      @click={`paceRating = ${n}`}
+                      class="rounded-xl border py-2.5 text-sm font-bold transition"
+                      x-bind:class={`paceRating === ${n} ? 'border-indigo-600 bg-indigo-600 text-white shadow-xs' : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100'`}
+                    >
+                      {n}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div>
+                <div class="flex items-center justify-between">
+                  <label class="text-sm font-semibold text-slate-800">3. Class Engagement</label>
+                  <span class="text-xs font-medium text-indigo-600" x-text="engagementRating + '/5 — ' + ratingLabels[engagementRating]"></span>
+                </div>
+                <div class="mt-2 grid grid-cols-5 gap-2">
+                  {[1, 2, 3, 4, 5].map((n) => (
+                    <button
+                      type="button"
+                      @click={`engagementRating = ${n}`}
+                      class="rounded-xl border py-2.5 text-sm font-bold transition"
+                      x-bind:class={`engagementRating === ${n} ? 'border-indigo-600 bg-indigo-600 text-white shadow-xs' : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100'`}
+                    >
+                      {n}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </div>
+
+            <!-- 2. Quick Tags -->
+            <div>
+              <label class="block text-sm font-semibold text-slate-800">
+                Quick Tags <span class="font-normal text-xs text-slate-500">(tap any that apply)</span>
+              </label>
+              <div class="mt-2 flex flex-wrap gap-2">
+                {FEEDBACK_TAGS.map((tag) => (
+                  <button
+                    type="button"
+                    @click={`toggleTag(${JSON.stringify(tag)})`}
+                    class="rounded-full border px-3 py-1.5 text-xs font-medium transition"
+                    x-bind:class={`selectedTags.includes(${JSON.stringify(tag)}) ? 'border-indigo-600 bg-indigo-50 text-indigo-700' : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'`}
+                  >
+                    {tag}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <!-- 3. Optional Short Comment -->
+            <div>
+              <div class="flex items-center justify-between">
+                <label for="comment" class="text-sm font-semibold text-slate-800">
+                  Optional Suggestion
+                </label>
+                <span class="text-[11px] text-slate-400" x-text="comment.length + '/600'"></span>
+              </div>
+              <textarea
+                id="comment"
+                x-model="comment"
+                rows="3"
+                maxlength="600"
+                placeholder="Share one concrete thing that worked well or could be improved..."
+                class="mt-1.5 w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm text-slate-900 focus:border-indigo-500 focus:ring-2 focus:ring-indigo-200 focus:outline-none"
+              ></textarea>
+            </div>
+
+            <button
+              type="submit"
+              :disabled="submitting"
+              class="w-full rounded-xl bg-indigo-600 px-4 py-3 text-sm font-semibold text-white shadow-xs transition hover:bg-indigo-700 disabled:opacity-60"
+            >
+              <span x-text="submitting ? 'Submitting...' : 'Submit Anonymous Feedback'"></span>
+            </button>
+          </form>
+        </div>
+
+        <div x-show="submitted" x-cloak>
+          <div class="mt-6 space-y-4 text-center">
+            <div
+              class="rounded-2xl border p-6"
+              :class="savedOffline ? 'border-amber-200 bg-amber-50' : 'border-emerald-200 bg-emerald-50'"
+            >
+              <p class="text-lg font-bold" :class="savedOffline ? 'text-amber-900' : 'text-emerald-900'">
+                <span x-text="savedOffline ? 'Saved Offline — Will Sync Automatically' : 'Thank You! Feedback Recorded'"></span>
+              </p>
+              <p class="mt-1 text-sm" :class="savedOffline ? 'text-amber-800' : 'text-emerald-800'">
+                Submitted under <strong>{session.anonymousUsername}</strong>. Your ERP ID was never attached.
+              </p>
+            </div>
+            <div class="flex flex-wrap justify-center gap-3">
+              <a href="/" class="rounded-xl border border-slate-200 bg-white px-4 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-50">
+                Back to Sessions
+              </a>
+              <a href="/actions" class="rounded-xl bg-indigo-600 px-4 py-2 text-sm font-semibold text-white hover:bg-indigo-700">
+                Check Action Tracker
+              </a>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  )}
+</Layout>
+

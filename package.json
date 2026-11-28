@@ -1,0 +1,31 @@
+{
+  "name": "smart-classroom-feedback",
+  "type": "module",
+  "version": "0.1.0",
+  "private": true,
+  "scripts": {
+    "dev": "astro dev",
+    "build": "astro build",
+    "preview": "astro preview",
+    "start": "node ./dist/server/entry.mjs",
+    "db:push": "drizzle-kit push",
+    "db:seed": "tsx src/db/seed.ts"
+  },
+  "dependencies": {
+    "@astrojs/alpinejs": "^1.0.0",
+    "@astrojs/node": "^9.5.0",
+    "@libsql/client": "^0.15.15",
+    "@tailwindcss/vite": "^4.1.0",
+    "alpinejs": "^3.14.9",
+    "astro": "^5.7.0",
+    "drizzle-orm": "^0.44.0",
+    "qrcode": "^1.5.4",
+    "tailwindcss": "^4.1.0"
+  },
+  "devDependencies": {
+    "@types/alpinejs": "^3.13.11",
+    "@types/qrcode": "^1.5.5",
+    "drizzle-kit": "^0.31.0"
+  }
+}
+
