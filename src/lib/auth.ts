@@ -9,17 +9,17 @@ const SESSION_TTL_MS = 1000 * 60 * 60 * 24 * 7; // 7 days
 
 function getSecret(): string {
   return (
-    process.env.SESSION_SECRET ??
-    import.meta.env.SESSION_SECRET ??
+    process.env.SESSION_SECRET ||
+    import.meta.env?.SESSION_SECRET ||
     'ideation-prototype-dev-secret-change-in-prod'
   );
 }
 
 export function getFacultyCredentials() {
   return {
-    email: process.env.FACULTY_EMAIL ?? import.meta.env.FACULTY_EMAIL ?? 'faculty@college.edu',
-    name: process.env.FACULTY_NAME ?? import.meta.env.FACULTY_NAME ?? 'Prof. Ananya Sharma',
-    password: process.env.FACULTY_PASSWORD ?? import.meta.env.FACULTY_PASSWORD ?? 'faculty123',
+    email: process.env.FACULTY_EMAIL || import.meta.env?.FACULTY_EMAIL || 'faculty@college.edu',
+    name: process.env.FACULTY_NAME || import.meta.env?.FACULTY_NAME || 'Prof. Ananya Sharma',
+    password: process.env.FACULTY_PASSWORD || import.meta.env?.FACULTY_PASSWORD || 'faculty123',
   };
 }
 

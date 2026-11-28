@@ -4,7 +4,15 @@ import { createClient } from '@libsql/client';
 import { drizzle } from 'drizzle-orm/libsql';
 import * as schema from './schema';
 
-const dbUrl = process.env.DATABASE_URL ?? 'file:./data/feedback.db';
+const isVercel = Boolean(process.env.VERCEL || process.env.VERCEL_ENV);
+const envDbUrl = process.env.DATABASE_URL || import.meta.env?.DATABASE_URL;
+const envAuthToken =
+  process.env.DATABASE_AUTH_TOKEN ||
+  process.env.TURSO_AUTH_TOKEN ||
+  import.meta.env?.DATABASE_AUTH_TOKEN ||
+  import.meta.env?.TURSO_AUTH_TOKEN;
+
+const dbUrl = envDbUrl ?? (isVercel ? 'file:/tmp/feedback.db' : 'file:./data/feedback.db');
 
 if (dbUrl.startsWith('file:')) {
   const filePath = dbUrl.replace(/^file:/, '');
@@ -14,7 +22,10 @@ if (dbUrl.startsWith('file:')) {
   }
 }
 
-export const client = createClient({ url: dbUrl });
+export const client = createClient({
+  url: dbUrl,
+  ...(envAuthToken ? { authToken: envAuthToken } : {}),
+});
 export const db = drizzle(client, { schema });
 
 let initialized = false;
@@ -77,4 +88,3 @@ export async function ensureDbSchema(): Promise<void> {
 
   initialized = true;
 }
-

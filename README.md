@@ -10,8 +10,8 @@ An ideation-phase working prototype built from the Design Thinking analysis in [
 - **Action Tracker ("You Said, We Did")**: Shows `Received`, `In Progress`, and `Resolved` updates to build student trust.
 
 ## Tech Stack
-- **Framework**: Astro (SSR mode with `@astrojs/node`)
-- **Database**: SQLite + Drizzle ORM (`@libsql/client`)
+- **Framework**: Astro (SSR mode with `@astrojs/vercel`)
+- **Database**: SQLite / Turso libSQL + Drizzle ORM (`@libsql/client`)
 - **Styling**: Tailwind CSS v4 (`@tailwindcss/vite`)
 - **Auth**: HTTP-only HMAC-signed cookie sessions + `.env` faculty credentials
 - **Interactivity**: Alpine.js (`@astrojs/alpinejs`) + Vanilla JS
@@ -28,3 +28,12 @@ Open `http://localhost:4321`. Demo data and SQLite tables initialize automatical
 - **Student (Returning)**: `ERP2026003` (Passcode: `1234`)
 - **Faculty Dashboard** (`/faculty/login`): `faculty@college.edu` / `faculty123` (configured in `.env`)
 
+## Deploying to Vercel
+1. Push this repository to GitHub (configured with `@astrojs/vercel` in `astro.config.mjs`).
+2. Import the repository in **Vercel -> Add New -> Project** (Framework Preset: **Astro**, Build Command: `npm run build`).
+3. Optional Environment Variables in Vercel Project Settings:
+   - `FACULTY_EMAIL`, `FACULTY_NAME`, `FACULTY_PASSWORD`, `SESSION_SECRET` (defaults work for quick demo).
+   - For **persistent** database storage across serverless cold starts, create a free [Turso](https://turso.tech/) database and add:
+     - `DATABASE_URL=libsql://<your-db>.turso.io`
+     - `TURSO_AUTH_TOKEN=<your-token>`
+   - Without `DATABASE_URL`, Vercel falls back to `/tmp/feedback.db` (works for quick demo, resets on cold starts).

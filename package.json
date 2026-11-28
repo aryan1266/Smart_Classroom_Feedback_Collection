@@ -14,6 +14,7 @@
   "dependencies": {
     "@astrojs/alpinejs": "^1.0.0",
     "@astrojs/node": "^9.5.0",
+    "@astrojs/vercel": "^9.0.5",
     "@libsql/client": "^0.15.15",
     "@tailwindcss/vite": "^4.1.0",
     "alpinejs": "^3.14.9",
@@ -28,4 +29,3 @@
     "drizzle-kit": "^0.31.0"
   }
 }
-
